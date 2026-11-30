@@ -172,7 +172,7 @@ export type TurnInput = {
 };
 
 export async function runTurn(input: TurnInput): Promise<Response> {
-  const history = mergeIncoming(await loadMessages(input.db, input.chat.id), input.message);
+  const stored = await loadMessages(input.db, input.chat.id);
   const tools = {
     ...crmTools(input.app, input.catalog, {
       actor: { ...input.actor, via: "chat" },
@@ -186,14 +186,15 @@ export async function runTurn(input: TurnInput): Promise<Response> {
     input.db.select({ name: project.name }).from(project).where(eq(project.id, input.projectId)),
     loadMemories(input.db, input.actor.userId, input.projectId),
   ]);
+  const history = mergeIncoming(stored, withTurnContext(input, stored, renderMemories(memories)));
   const modelMessages = await convertToModelMessages(
-    await inlineAttachments(input.db, input.blobs, input.chat.id, history),
+    await inlineAttachments(input.db, input.blobs, input.chat.id, history.map(withContextPart)),
     { tools, ignoreIncompleteToolCalls: true },
   );
 
   const result = streamText({
     model: input.languageModel,
-    instructions: instructions(input, projectRow?.name ?? "this project", renderMemories(memories)),
+    instructions: instructions(input, projectRow?.name ?? "this project"),
     messages: modelMessages,
     tools,
     toolApproval: approvalPolicy(input.chat.approvalMode as ChatApprovalMode, input.catalog),
@@ -219,7 +220,12 @@ export async function runTurn(input: TurnInput): Promise<Response> {
   });
 }
 
-function instructions(input: TurnInput, projectName: string, memory: string): SystemModelMessage[] {
+/**
+ * The system prompt stays the same for the whole chat. Claude binds each thinking block to everything sent before it,
+ * so a system prompt that changes between turns (the time, the page, memories) invalidates every earlier thinking
+ * block and the next request fails. What changes goes into the turn context instead.
+ */
+function instructions(input: TurnInput, projectName: string): SystemModelMessage[] {
   const stable = [
     `You are the assistant built into Apply CRM, a self-hosted job-search CRM. You work inside the project ` +
       `"${projectName}", where the user's role is ${input.role}.`,
@@ -229,7 +235,32 @@ function instructions(input: TurnInput, projectName: string, memory: string): Sy
     `Use the \`${NAVIGATE_TOOL}\` tool to open a page in the app when the user asks to see something or when ` +
       "showing it helps more than describing it. Navigating does not change any data.",
     "Answer in Markdown. Refer to records by their names; mention IDs only when the user needs them.",
+    "Each user message starts with a <context> block from the app, not from the user: the current time, the page " +
+      "the user is looking at, and the memories when they changed. The latest block is current.",
   ].join("\n\n");
+  return [{ role: "system", content: stable, providerOptions: cacheBreakpoint(input.model) }];
+}
+
+/** Stored on each user message, so the history replays byte for byte on later turns. */
+type TurnContextMetadata = { context: string; memory: string };
+
+function turnContextOf(message: UIMessage): TurnContextMetadata | undefined {
+  const meta = message.metadata as Partial<TurnContextMetadata> | undefined;
+  return typeof meta?.context === "string" && typeof meta.memory === "string"
+    ? { context: meta.context, memory: meta.memory }
+    : undefined;
+}
+
+/**
+ * Attaches the turn context to a new or retried user message. Metadata sent by the client is replaced, and a
+ * resubmitted assistant message keeps the context its user message already has. Memories are repeated only when they
+ * changed since the last turn that carried them.
+ */
+function withTurnContext(input: TurnInput, stored: UIMessage[], memory: string): UIMessage {
+  if (input.message.role !== "user") return input.message;
+  const retried = stored.findIndex((m) => m.id === input.message.id);
+  const earlier = retried === -1 ? stored : stored.slice(0, retried);
+  const lastMemory = earlier.map(turnContextOf).findLast((c) => c !== undefined)?.memory;
   const now = new Intl.DateTimeFormat("en-GB", {
     dateStyle: "full",
     timeStyle: "short",
@@ -239,15 +270,18 @@ function instructions(input: TurnInput, projectName: string, memory: string): Sy
     `The user is ${input.actor.name} (${input.actor.email}). It is ${now} in their timezone (${input.actor.timezone}).`,
     input.chat.webSearch ? "Web search is on." : "Web search is off; say so if the user asks for something on the web.",
     input.page ? `The user is looking at the page ${input.page}.` : "",
+    memory === lastMemory ? "" : memory,
   ]
     .filter(Boolean)
-    .join("\n");
-  return [
-    { role: "system", content: stable, providerOptions: cacheBreakpoint(input.model) },
-    // Memory changes when the assistant saves something, so it stays out of the cached prefix.
-    { role: "system", content: memory },
-    { role: "system", content: context },
-  ];
+    .join("\n\n");
+  return { ...input.message, metadata: { context, memory } satisfies TurnContextMetadata };
+}
+
+/** What the model sees of a user message: its stored turn context, then what the user wrote. */
+function withContextPart(message: UIMessage): UIMessage {
+  const turn = message.role === "user" ? turnContextOf(message) : undefined;
+  if (!turn) return message;
+  return { ...message, parts: [{ type: "text", text: `<context>\n${turn.context}\n</context>` }, ...message.parts] };
 }
 
 export async function chatOwnedBy(db: Db, chatId: string, projectId: string, userId: string) {

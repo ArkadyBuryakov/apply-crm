@@ -137,7 +137,13 @@ export function providerOptions(ref: ModelRef): ProviderOptions {
       return isModernClaude(ref.modelId)
         ? {
             anthropic: {
-              thinking: { type: "adaptive", display: "summarized" },
+              // Chats stored before the system prompt was made stable replay thinking blocks bound to an older
+              // prompt; drop those blocks instead of failing the request.
+              thinking: {
+                type: "adaptive",
+                display: "summarized",
+                blockBinding: { prefixMismatchBehavior: "drop_block" },
+              },
             } satisfies AnthropicLanguageModelOptions,
           }
         : {};
