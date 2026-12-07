@@ -3400,6 +3400,21 @@
             "format": "date-time",
             "example": "2026-10-26T14:00:00.000Z"
           },
+          "publicUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public link to the PDF, readable without signing in; empty while not published"
+          },
+          "publishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-10-26T14:00:00.000Z"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time",
@@ -3418,6 +3433,8 @@
           "compileStatus",
           "hasPdf",
           "compiledAt",
+          "publicUrl",
+          "publishedAt",
           "createdAt"
         ]
       },
@@ -14268,6 +14285,244 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/documents/{documentId}/versions/{versionId}/publish": {
+      "post": {
+        "operationId": "publishDocumentVersion",
+        "summary": "Publish a version's PDF at a public link",
+        "description": "Makes the PDF of a version readable by anyone with the link, without signing in, e.g. to send a resume in an application or a message. Returns the version with `publicUrl`; the link ends with the document's download name. Publishing a version that is already published returns the same link. The version needs a PDF (a compiled LaTeX version or an uploaded PDF).",
+        "tags": [
+          "Documents"
+        ],
+        "x-scope": "project",
+        "x-permissions": [
+          "document:update"
+        ],
+        "x-mcp": {
+          "expose": true
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^prj_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "prj_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "project ID"
+            },
+            "required": true,
+            "description": "project ID",
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^doc_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "doc_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "document ID"
+            },
+            "required": true,
+            "description": "document ID",
+            "name": "documentId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^dv_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "dv_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "documentVersion ID"
+            },
+            "required": true,
+            "description": "documentVersion ID",
+            "name": "versionId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with existing data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unpublishDocumentVersion",
+        "summary": "Turn off a version's public link",
+        "description": "The public link stops working. Publishing the version again makes a new link; the old one stays dead. Deleting the document also turns its links off.",
+        "tags": [
+          "Documents"
+        ],
+        "x-scope": "project",
+        "x-permissions": [
+          "document:update"
+        ],
+        "x-mcp": {
+          "expose": true
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^prj_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "prj_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "project ID"
+            },
+            "required": true,
+            "description": "project ID",
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^doc_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "doc_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "document ID"
+            },
+            "required": true,
+            "description": "document ID",
+            "name": "documentId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^dv_[0-9A-HJKMNP-TV-Z]{26}$",
+              "example": "dv_01JBX3V6Q9W2G8K4M7N5P0R1S2",
+              "description": "documentVersion ID"
+            },
+            "required": true,
+            "description": "documentVersion ID",
+            "name": "versionId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unpublished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersion"
                 }
               }
             }

@@ -9,6 +9,14 @@ const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().default(3000),
   PUBLIC_URL: z.url().default("http://localhost:3000"),
+  /**
+   * Origin of public document links (ADR 0036), e.g. https://resume.example.com. Requests for this host serve only
+   * published PDFs. Unset: links live under PUBLIC_URL at /public/documents.
+   */
+  PUBLIC_DOCUMENTS_URL: z
+    .url()
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
   DATABASE_URL: z.string().min(1),
   BETTER_AUTH_SECRET: z.string().min(32),
   BOOTSTRAP_ADMIN_EMAIL: optional,

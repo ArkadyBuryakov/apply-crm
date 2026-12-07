@@ -403,12 +403,16 @@ export const documentVersion = pgTable(
     compileStatus: text("compile_status"),
     compileLog: text("compile_log"),
     compiledAt: ts("compiled_at"),
+    /** Random token of the version's public link (ADR 0036); null while the version is not published. */
+    publicToken: text("public_token"),
+    publishedAt: ts("published_at"),
     createdAt: ts("created_at").notNull().defaultNow(),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   },
   (t) => [
     unique("document_version_project_id_id").on(t.projectId, t.id),
     unique("document_version_no_uq").on(t.documentId, t.versionNo),
+    unique("document_version_public_token_uq").on(t.publicToken),
     foreignKey({
       name: "document_version_document_fk",
       columns: [t.projectId, t.documentId],

@@ -27,9 +27,9 @@ const webDist = env.WEB_DIST_DIR ? path.resolve(env.WEB_DIST_DIR) : null;
 if (webDist && existsSync(path.join(webDist, "index.html"))) {
   const indexHtml = readFileSync(path.join(webDist, "index.html"), "utf8");
   api.use("/assets/*", secureHeaders(), serveStatic({ root: path.relative(process.cwd(), webDist) }));
-  // Client-side routes fall back to index.html; API, MCP and discovery paths never do.
+  // Client-side routes fall back to index.html; API, MCP, public-link and discovery paths never do.
   api.get("*", secureHeaders(), async (c, next) => {
-    if (/^\/(api|mcp|\.well-known)(\/|$)/.test(c.req.path)) return next();
+    if (/^\/(api|mcp|public|\.well-known)(\/|$)/.test(c.req.path)) return next();
     const file = serveStatic({ root: path.relative(process.cwd(), webDist) });
     const served = await file(c, async () => {});
     return served ?? c.html(indexHtml);

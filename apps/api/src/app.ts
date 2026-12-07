@@ -9,6 +9,7 @@ import type { AppEnv, Deps } from "./http/types.js";
 import { lazyToolCatalog, registerMcp } from "./mcp/server.js";
 import { registerAssistantRoutes } from "./routes/assistant.js";
 import { registerApiRoutes } from "./routes/index.js";
+import { registerPublicDocumentRoutes } from "./routes/public-documents.js";
 import { ChangeHub } from "./services/changes.js";
 import type { Services } from "./services/index.js";
 
@@ -36,6 +37,7 @@ export function createApi(base: { db: Db; auth: Auth; env: Env; services: Servic
     c.set("deps", deps);
     await next();
   });
+  registerPublicDocumentRoutes(app, deps.env);
 
   app.on(["GET", "POST"], ["/api/auth/*"], async (c) => {
     if (BLOCKED_AUTH_PATHS.some((re) => re.test(c.req.path))) {

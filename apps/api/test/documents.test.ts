@@ -3,7 +3,7 @@ import path from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type LatexCompiler, runCompileJob } from "../src/services/compile.js";
-import { type Client, createTestApp, ownerWithProject, type TestApp } from "./helpers.js";
+import { anonymous, type Client, createTestApp, ownerWithProject, type TestApp } from "./helpers.js";
 
 let app: TestApp;
 let owner: Client;
@@ -347,5 +347,87 @@ describe("documents", () => {
     ]);
     const pinned = await owner.post(`${base()}/documents/${doc.body.id}/versions/${v1.body.id}/compile`, {});
     expect(pinned.body.templateVersionId).toBe(templateVersionId);
+  });
+});
+
+describe("public links", () => {
+  async function publishedPdf(client: Client, downloadName: string, projectBase = base()) {
+    const doc = await client.post(`${projectBase}/documents`, { kind: "resume", title: "Public resume", downloadName });
+    const v = await client.upload(`${projectBase}/documents/${doc.body.id}/versions/upload`, "file", [
+      { name: "resume.pdf", content: minimalPdf("Public"), type: "application/pdf" },
+    ]);
+    expect(v.status).toBe(201);
+    expect(v.body.publicUrl).toBeNull();
+    const versionPath = `${projectBase}/documents/${doc.body.id}/versions/${v.body.id}`;
+    const published = await client.post(`${versionPath}/publish`);
+    expect(published.status).toBe(200);
+    return { doc: doc.body, versionPath, url: published.body.publicUrl as string, published: published.body };
+  }
+
+  it("publishes a version's PDF for anyone with the link, and turns the link off", async () => {
+    const { doc, versionPath, url, published } = await publishedPdf(owner, "Jane Doe - Acme");
+    expect(url).toMatch(/^http:\/\/localhost:3000\/public\/documents\/[A-Za-z0-9_-]{16}\/Jane%20Doe%20-%20Acme\.pdf$/);
+    expect(published.publishedAt).toBeTruthy();
+    expect((await owner.post(`${versionPath}/publish`)).body.publicUrl).toBe(url);
+
+    const path = new URL(url).pathname;
+    const res = await anonymous(app).raw(path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-disposition")).toContain('inline; filename="Jane Doe - Acme.pdf"');
+    expect(new TextDecoder().decode(await res.arrayBuffer())).toContain("(Public) Tj");
+
+    // Renaming keeps earlier links working through a redirect to the new name.
+    await owner.patch(`${base()}/documents/${doc.id}`, { downloadName: "Jane Doe", version: doc.version });
+    const renamed = await owner.get(`${base()}/documents/${doc.id}`);
+    const newUrl = renamed.body.versions[0].publicUrl as string;
+    expect(newUrl).toBe(url.replace("Jane%20Doe%20-%20Acme.pdf", "Jane%20Doe.pdf"));
+    const old = await anonymous(app).raw(path);
+    expect(old.status).toBe(302);
+    expect(old.headers.get("location")).toBe(new URL(newUrl).pathname);
+
+    const off = await owner.delete(`${versionPath}/publish`);
+    expect(off.status).toBe(200);
+    expect(off.body.publicUrl).toBeNull();
+    expect((await anonymous(app).raw(new URL(newUrl).pathname)).status).toBe(404);
+
+    const again = await owner.post(`${versionPath}/publish`);
+    expect(again.body.publicUrl).not.toBe(newUrl);
+    await owner.delete(`${base()}/documents/${doc.id}?version=${renamed.body.version}`);
+    expect((await anonymous(app).raw(new URL(again.body.publicUrl).pathname)).status).toBe(404);
+    expect((await anonymous(app).raw("/public/documents/AAAAAAAAAAAAAAAA/x.pdf")).status).toBe(404);
+  });
+
+  it("refuses to publish a version without a PDF", async () => {
+    const doc = await owner.post(`${base()}/documents`, { kind: "resume", title: "Uncompiled" });
+    const v = await owner.post(`${base()}/documents/${doc.body.id}/versions/latex`, {
+      source: "\\documentclass{article}\\begin{document}Hi\\end{document}",
+      templateVersionId: null,
+    });
+    const res = await owner.post(`${base()}/documents/${doc.body.id}/versions/${v.body.id}/publish`);
+    expect(res.status).toBe(409);
+  });
+
+  it("serves only published PDFs on a host of their own", async () => {
+    const hosted = await createTestApp({ PUBLIC_DOCUMENTS_URL: "https://resume.example.test" });
+    try {
+      const created = await ownerWithProject(hosted);
+      const { url } = await publishedPdf(created.owner, "Jane Doe", `/api/projects/${created.project.id}`);
+      expect(url).toMatch(/^https:\/\/resume\.example\.test\/[A-Za-z0-9_-]{16}\/Jane%20Doe\.pdf$/);
+
+      const res = await hosted.api.request(url);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/pdf");
+      // Nothing else of the app is reachable on that host, signed in or not.
+      const api = await hosted.api.request("https://resume.example.test/api/projects", {
+        headers: created.owner.headers,
+      });
+      expect(api.status).toBe(404);
+      expect((await hosted.api.request("https://resume.example.test/")).status).toBe(404);
+      // The app's own host keeps working.
+      expect((await created.owner.get("/api/projects")).status).toBe(200);
+    } finally {
+      await hosted.close();
+    }
   });
 });

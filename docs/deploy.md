@@ -33,6 +33,7 @@ Environment for both (see `.env.example`):
 |---|---|
 | `DATABASE_URL` | Coolify's internal Postgres URL |
 | `PUBLIC_URL` | `https://crm.example.com`, must be the public HTTPS origin; OAuth and MCP URLs derive from it |
+| `PUBLIC_DOCUMENTS_URL` | optional, e.g. `https://resume.example.com`: origin of public document links (ADR 0036). Attach this domain to `api` as well; on it the app serves only published PDFs. Unset: links live under `PUBLIC_URL/public/documents` |
 | `BETTER_AUTH_SECRET` | `openssl rand -hex 32`; same value for api and worker |
 | `BOOTSTRAP_ADMIN_EMAIL` | your email, so nobody else can claim the fresh instance |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Hetzner endpoint, e.g. `https://fsn1.your-objectstorage.com`, region `fsn1` |

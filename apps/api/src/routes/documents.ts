@@ -13,6 +13,7 @@ import {
 import { COMPILE_STATUSES, DOCUMENT_KINDS, newUuid } from "@crm/shared";
 import { type OpenAPIHono, z } from "@hono/zod-openapi";
 import { and, asc, desc, eq, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
+import type { Env } from "../env.js";
 import { badRequest, conflict, errorResponses, notFound } from "../http/errors.js";
 import {
   defineRoute,
@@ -36,6 +37,7 @@ import type { AppEnv } from "../http/types.js";
 import { type BlobStore, blobKeys } from "../services/blobs.js";
 import { audit, requireVisible, restore, type Scope, softDelete, updateVersioned, visible } from "../services/core.js";
 import { extractFileText, MAX_TEXT_CHARS, textFormatOf, truncate } from "../services/document-text.js";
+import { newPublicToken, pdfFileName, publicUrl } from "../services/public-links.js";
 import { diffOf } from "./organizations.js";
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -64,6 +66,11 @@ const VersionSummarySchema = z
     compileStatus: CompileStatusSchema.nullable(),
     hasPdf: z.boolean(),
     compiledAt: Timestamp.nullable(),
+    publicUrl: z
+      .string()
+      .nullable()
+      .openapi({ description: "Public link to the PDF, readable without signing in; empty while not published" }),
+    publishedAt: Timestamp.nullable(),
     createdAt: Timestamp,
   })
   .openapi("DocumentVersionSummary");
@@ -117,8 +124,11 @@ const TemplateSchema = z
 
 type VersionRow = typeof documentVersion.$inferSelect;
 type DocumentRow = typeof document.$inferSelect;
+type LinkEnv = Pick<Env, "PUBLIC_URL" | "PUBLIC_DOCUMENTS_URL">;
+/** What a version's public link is built from: the environment and the document's download name. */
+type LinkContext = { env: LinkEnv; downloadName: string | null };
 
-function versionSummary(v: VersionRow) {
+function versionSummary(v: VersionRow, link: LinkContext) {
   return {
     id: pid("documentVersion", v.id),
     versionNo: v.versionNo,
@@ -131,29 +141,31 @@ function versionSummary(v: VersionRow) {
     compileStatus: v.compileStatus as (typeof COMPILE_STATUSES)[number] | null,
     hasPdf: v.pdfBlobKey !== null || v.mime === "application/pdf",
     compiledAt: isoOrNull(v.compiledAt),
+    publicUrl: publicUrl(link.env, v.publicToken, link.downloadName, v.filename),
+    publishedAt: isoOrNull(v.publishedAt),
     createdAt: iso(v.createdAt),
   };
 }
 
-function versionDetail(v: VersionRow) {
+function versionDetail(v: VersionRow, link: LinkContext) {
   return {
-    ...versionSummary(v),
+    ...versionSummary(v, link),
     documentId: pid("document", v.documentId),
     source: v.source,
     compileLog: v.compileLog,
   };
 }
 
-async function loadDocument(tx: Tx, s: Scope, id: string, includeDeleted = false) {
+async function loadDocument(tx: Tx, s: Scope, env: LinkEnv, id: string, includeDeleted = false) {
   const [row] = await tx
     .select()
     .from(document)
     .where(includeDeleted ? and(eq(document.projectId, s.projectId), eq(document.id, id)) : visible(document, s, id));
   if (!row) throw notFound("Document");
-  return documentView(tx, row);
+  return documentView(tx, env, row);
 }
 
-async function documentView(tx: Tx, row: DocumentRow) {
+async function documentView(tx: Tx, env: LinkEnv, row: DocumentRow) {
   const versions = await tx
     .select()
     .from(documentVersion)
@@ -167,7 +179,7 @@ async function documentView(tx: Tx, row: DocumentRow) {
     positionId: pidOrNull("position", row.positionId),
     derivedFromVersionId: pidOrNull("documentVersion", row.derivedFromVersionId),
     notes: row.notes,
-    versions: versions.map(versionSummary),
+    versions: versions.map((v) => versionSummary(v, { env, downloadName: row.downloadName })),
     version: row.version,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
@@ -189,7 +201,12 @@ async function loadVersion(tx: Tx, s: Scope, documentId: string, versionId: stri
       ),
     );
   if (!row) throw notFound("Document version");
-  return row.document_version;
+  return { ...row.document_version, downloadName: row.document.downloadName };
+}
+
+/** The PDF of a version: the compiled one for LaTeX, the file itself for an uploaded PDF. */
+export function pdfKeyOf(v: Pick<VersionRow, "pdfBlobKey" | "mime" | "blobKey">) {
+  return v.pdfBlobKey ?? (v.mime === "application/pdf" ? v.blobKey : null);
 }
 
 async function nextVersionNo(tx: Tx, documentId: string) {
@@ -224,11 +241,18 @@ async function disposition(tx: Tx, type: "inline" | "attachment", row: VersionRo
     .select({ downloadName: document.downloadName })
     .from(document)
     .where(eq(document.id, row.documentId));
-  const name = doc?.downloadName
-    ? `${doc.downloadName}${extension}`
-    : extension === ".pdf"
-      ? `${row.filename.replace(/\.[^.]+$/, "") || "document"}.pdf`
-      : row.filename;
+  const downloadName = doc?.downloadName ?? null;
+  const name =
+    extension === ".pdf"
+      ? pdfFileName(downloadName, row.filename)
+      : downloadName
+        ? `${downloadName}${extension}`
+        : row.filename;
+  return contentDisposition(type, name);
+}
+
+/** Content-Disposition for `name`, keeping non-ASCII names intact (RFC 6266). */
+export function contentDisposition(type: "inline" | "attachment", name: string) {
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
@@ -613,6 +637,40 @@ const recompile = defineRoute({
   responses: { 202: jsonResponse(VersionDetailSchema, "Queued"), ...errorResponses(400, 403, 404) },
 });
 
+const publishVersion = defineRoute({
+  method: "post",
+  path: "/api/projects/{projectId}/documents/{documentId}/versions/{versionId}/publish",
+  operationId: "publishDocumentVersion",
+  summary: "Publish a version's PDF at a public link",
+  description:
+    "Makes the PDF of a version readable by anyone with the link, without signing in, e.g. to send a resume in an " +
+    "application or a message. Returns the version with `publicUrl`; the link ends with the document's download " +
+    "name. Publishing a version that is already published returns the same link. The version needs a PDF (a " +
+    "compiled LaTeX version or an uploaded PDF).",
+  scope: "project",
+  permissions: ["document:update"],
+  mcp: { expose: true },
+  tags: ["Documents"],
+  request: { params: VersionParams },
+  responses: { 200: jsonResponse(VersionDetailSchema, "Published"), ...errorResponses(403, 404, 409) },
+});
+
+const unpublishVersion = defineRoute({
+  method: "delete",
+  path: "/api/projects/{projectId}/documents/{documentId}/versions/{versionId}/publish",
+  operationId: "unpublishDocumentVersion",
+  summary: "Turn off a version's public link",
+  description:
+    "The public link stops working. Publishing the version again makes a new link; the old one stays dead. " +
+    "Deleting the document also turns its links off.",
+  scope: "project",
+  permissions: ["document:update"],
+  mcp: { expose: true },
+  tags: ["Documents"],
+  request: { params: VersionParams },
+  responses: { 200: jsonResponse(VersionDetailSchema, "Unpublished"), ...errorResponses(403, 404) },
+});
+
 const listTemplates = defineRoute({
   method: "get",
   path: "/api/projects/{projectId}/templates",
@@ -776,13 +834,13 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       .orderBy(asc(document.title))
       .limit(500);
     const items = [];
-    for (const row of rows) items.push(await documentView(s.db, row));
+    for (const row of rows) items.push(await documentView(s.db, c.var.deps.env, row));
     return c.json({ items }, 200);
   });
 
   app.openapi(getDocument, async (c) => {
     const s = scopeOf(c);
-    const view = await loadDocument(s.db, s, uuidOf("document", c.req.valid("param").documentId));
+    const view = await loadDocument(s.db, s, c.var.deps.env, uuidOf("document", c.req.valid("param").documentId));
     c.header("ETag", etag(view.version));
     return c.json(view, 200);
   });
@@ -816,7 +874,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
         createdBy: s.actor.userId,
       });
       await audit(tx, s, { entityType: "document", entityId: id, op: "create", diff: { after: body } });
-      return loadDocument(tx, s, id);
+      return loadDocument(tx, s, c.var.deps.env, id);
     });
     return c.json(view, 201);
   });
@@ -833,7 +891,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
         entityName: "Document",
       });
       await audit(tx, s, { entityType: "document", entityId: id, op: "update", diff: diffOf(before, set) });
-      return loadDocument(tx, s, id);
+      return loadDocument(tx, s, c.var.deps.env, id);
     });
     return c.json(view, 200);
   });
@@ -869,7 +927,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       });
     });
     await jobs.enqueueCompile({ projectId: s.projectId, documentVersionId: row.id });
-    return c.json(versionDetail(row), 201);
+    return c.json(versionDetail(row, { env: c.var.deps.env, downloadName: null }), 201);
   });
 
   app.openapi(uploadVersion, async (c) => {
@@ -893,7 +951,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
         return createLatexVersion(tx, s, documentId, { source, templateVersionId: undefined, filename });
       });
       await c.var.deps.services.jobs.enqueueCompile({ projectId: s.projectId, documentVersionId: row.id });
-      return c.json(versionDetail(row), 201);
+      return c.json(versionDetail(row, { env: c.var.deps.env, downloadName: null }), 201);
     }
     const id = newUuid();
     const key = blobKeys.upload(s.projectId, id, filename);
@@ -924,7 +982,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       });
       return created!;
     });
-    return c.json(versionDetail(row), 201);
+    return c.json(versionDetail(row, { env: c.var.deps.env, downloadName: null }), 201);
   });
 
   app.openapi(getVersion, async (c) => {
@@ -936,7 +994,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       uuidOf("document", params.documentId),
       uuidOf("documentVersion", params.versionId),
     );
-    return c.json(versionDetail(row), 200);
+    return c.json(versionDetail(row, { env: c.var.deps.env, downloadName: row.downloadName }), 200);
   });
 
   app.openapi(readVersion, async (c) => {
@@ -993,7 +1051,7 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       uuidOf("document", params.documentId),
       uuidOf("documentVersion", params.versionId),
     );
-    const key = row.pdfBlobKey ?? (row.mime === "application/pdf" ? row.blobKey : null);
+    const key = pdfKeyOf(row);
     if (!key) throw notFound("PDF");
     const bytes = await c.var.deps.services.blobs.get(key);
     if (!bytes) throw notFound("PDF");
@@ -1027,7 +1085,63 @@ export function registerDocumentRoutes(app: OpenAPIHono<AppEnv>) {
       return queued;
     });
     await c.var.deps.services.jobs.enqueueCompile({ projectId: s.projectId, documentVersionId: row.id });
-    return c.json(versionDetail(updated!), 202);
+    return c.json(versionDetail(updated!, { env: c.var.deps.env, downloadName: row.downloadName }), 202);
+  });
+
+  app.openapi(publishVersion, async (c) => {
+    const s = scopeOf(c);
+    const params = c.req.valid("param");
+    const row = await loadVersion(
+      s.db,
+      s,
+      uuidOf("document", params.documentId),
+      uuidOf("documentVersion", params.versionId),
+    );
+    const link = { env: c.var.deps.env, downloadName: row.downloadName };
+    if (row.publicToken) return c.json(versionDetail(row, link), 200);
+    if (!pdfKeyOf(row)) throw conflict("This version has no PDF to publish");
+    const updated = await s.db.transaction(async (tx) => {
+      const [published] = await tx
+        .update(documentVersion)
+        .set({ publicToken: newPublicToken(), publishedAt: new Date() })
+        .where(and(eq(documentVersion.id, row.id), isNull(documentVersion.publicToken)))
+        .returning();
+      // A concurrent publish won the race: keep its link.
+      const current = published ?? (await tx.select().from(documentVersion).where(eq(documentVersion.id, row.id)))[0]!;
+      if (published) {
+        await audit(tx, s, {
+          entityType: "documentVersion",
+          entityId: row.id,
+          op: "update",
+          diff: { published: true },
+        });
+      }
+      return current;
+    });
+    return c.json(versionDetail(updated, link), 200);
+  });
+
+  app.openapi(unpublishVersion, async (c) => {
+    const s = scopeOf(c);
+    const params = c.req.valid("param");
+    const row = await loadVersion(
+      s.db,
+      s,
+      uuidOf("document", params.documentId),
+      uuidOf("documentVersion", params.versionId),
+    );
+    const link = { env: c.var.deps.env, downloadName: row.downloadName };
+    if (!row.publicToken) return c.json(versionDetail(row, link), 200);
+    const updated = await s.db.transaction(async (tx) => {
+      const [unpublished] = await tx
+        .update(documentVersion)
+        .set({ publicToken: null, publishedAt: null })
+        .where(eq(documentVersion.id, row.id))
+        .returning();
+      await audit(tx, s, { entityType: "documentVersion", entityId: row.id, op: "update", diff: { published: false } });
+      return unpublished!;
+    });
+    return c.json(versionDetail(updated, link), 200);
   });
 
   app.openapi(listTemplates, async (c) => {

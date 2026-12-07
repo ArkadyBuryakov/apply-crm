@@ -15,6 +15,7 @@ export default defineConfig({
       "/api": { target: api, changeOrigin: false },
       "/mcp": { target: api, changeOrigin: false },
       "/.well-known": { target: api, changeOrigin: false },
+      "/public": { target: api, changeOrigin: false },
     },
   },
   build: { sourcemap: true },

@@ -138,6 +138,7 @@ The diagram leaves out comments, notifications and the audit log; they are liste
 | Action edge | parent → child; `follow_up`/`subtask`/`blocks`/`rescheduled`/`related`; cross-company allowed, cross-project rejected; cycles allowed (with a warning), all traversals cycle-safe | 0005 |
 | Document | main resume (no position) or tailored (position + `derived_from`); versions are immutable; actions attach **versions** | 0006 |
 | LaTeX version | `.tex` source as text in Postgres + a pinned template version (`.cls`, fonts) + a PDF compiled by the worker | 0025 |
+| Public link | a version's PDF published at `<origin>/<token>/<download name>.pdf`, readable without signing in; optionally on a host of its own that serves nothing else | 0036 |
 
 Action types: `email`, `meeting`, `interview`, `application`, `take_home`, `offer`, `reference_check`, `rejection`, `task`, `note`.
 Fields and allowed statuses are listed in [`domain/action-types.md`](domain/action-types.md).

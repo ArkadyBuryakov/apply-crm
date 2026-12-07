@@ -4,7 +4,19 @@
 import { DOCUMENT_KINDS, type DocumentKind } from "@crm/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { Download, ExternalLink, FileUp, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import {
+  Download,
+  ExternalLink,
+  FileUp,
+  Globe,
+  Link2,
+  Link2Off,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -388,6 +400,27 @@ export function DocumentDetailPage() {
     ),
   );
 
+  const publish = useProjectMutation(
+    projectId,
+    () =>
+      unwrap(
+        api.POST("/api/projects/{projectId}/documents/{documentId}/versions/{versionId}/publish", {
+          params: { path: { projectId, documentId, versionId: versionId! } },
+        }),
+      ),
+    { onSuccess: (published) => copyPublicLink(published.publicUrl) },
+  );
+  const unpublish = useProjectMutation(
+    projectId,
+    () =>
+      unwrap(
+        api.DELETE("/api/projects/{projectId}/documents/{documentId}/versions/{versionId}/publish", {
+          params: { path: { projectId, documentId, versionId: versionId! } },
+        }),
+      ),
+    { success: "Public link turned off" },
+  );
+
   const remove = useProjectMutation(
     projectId,
     () =>
@@ -493,8 +526,9 @@ export function DocumentDetailPage() {
                     ver.id === versionId && "bg-muted font-medium",
                   )}
                 >
-                  <span>
+                  <span className="inline-flex items-center gap-1">
                     v{ver.versionNo} <span className="text-xs text-muted-foreground">{ver.format}</span>
+                    {ver.publicUrl ? <Globe className="size-3.5 text-muted-foreground" aria-label="Published" /> : null}
                   </span>
                   {ver.compileStatus ? <Badge tone={COMPILE_TONE[ver.compileStatus]}>{ver.compileStatus}</Badge> : null}
                 </button>
@@ -517,6 +551,37 @@ export function DocumentDetailPage() {
                     <a href={`${base}/${v.id}/pdf`} target="_blank" rel="noreferrer">
                       <Download /> PDF
                     </a>
+                  </Button>
+                ) : null}
+                {v.publicUrl ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title={v.publicUrl}
+                    onClick={() => copyPublicLink(v.publicUrl, "Public link copied")}
+                  >
+                    <Link2 /> Copy public link
+                  </Button>
+                ) : null}
+                {can("document:update") && v.publicUrl ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={unpublish.isPending}
+                    onClick={() => unpublish.mutate(undefined)}
+                  >
+                    <Link2Off /> Unpublish
+                  </Button>
+                ) : null}
+                {can("document:update") && v.hasPdf && !v.publicUrl ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="Anyone with the link can open this version's PDF without signing in"
+                    disabled={publish.isPending}
+                    onClick={() => publish.mutate(undefined)}
+                  >
+                    <Globe /> Publish
                   </Button>
                 ) : null}
                 {v.format === "latex" && can("document:update") ? (
@@ -569,6 +634,15 @@ export function DocumentDetailPage() {
         />
       ) : null}
     </div>
+  );
+}
+
+/** Copies a public link; when the browser refuses (no recent user gesture), shows the link to copy by hand. */
+function copyPublicLink(url: string | null, success = "Published. Public link copied") {
+  if (!url) return;
+  navigator.clipboard.writeText(url).then(
+    () => toast.success(success),
+    () => toast.info("Public link", { description: url }),
   );
 }
 
